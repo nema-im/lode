@@ -182,6 +182,7 @@ fn run(args: &[String]) -> Result<()> {
                     .flat_map(|(_, v)| v.split(',').map(String::from).collect::<Vec<_>>())
                     .map(|v| npm::Platform::parse(&v).with_context(|| format!("bad platform `{v}` (e.g. host, darwin-arm64, linux-arm64-musl, linux-x64-gnu)")))
                     .collect::<Result<_>>()?,
+                container_image: None,
             };
             install(&dir, &o)
         }
@@ -293,7 +294,7 @@ fn run(args: &[String]) -> Result<()> {
                     let root = project_root(&here).unwrap_or(here);
                     models::declare(&root, &spec)?;
                     drop(db);
-                    install_some(&root, &npm::InstallOpts { omit_dev: false, ignore_scripts: false, jobs: 16, quiet: false, platforms: vec![] }, Some(&["models"]))?;
+                    install_some(&root, &npm::InstallOpts { omit_dev: false, ignore_scripts: false, jobs: 16, quiet: false, platforms: vec![], container_image: None }, Some(&["models"]))?;
                     println!("declared {spec} in {}", root.join("lode.toml").display());
                     Ok(())
                 }
@@ -364,13 +365,20 @@ fn install_some(dir: &Path, o: &npm::InstallOpts, only: Option<&[&str]>) -> Resu
                 let auth = registry::Auth::load(dir);
                 // Platforms: given > detected (container/lode.toml), plus
                 // whatever this tree was installed for before.
-                let mut o2 = npm::InstallOpts { platforms: o.platforms.clone(), ..*o };
+                let mut o2 = npm::InstallOpts {
+                    platforms: o.platforms.clone(),
+                    container_image: compose::container(dir).map(|c| c.2),
+                    ..*o
+                };
                 let mut why = "given".to_string();
                 if o2.platforms.is_empty() {
                     let (det, w) = npm::detect_platforms(dir);
                     why = w;
                     o2.platforms = det;
-                    for p in npm::stored_platforms(dir) {
+                    let stored = npm::stored_platforms(dir);
+                    // First lode install: keep what the current tree serves.
+                    let existing = if stored.is_empty() { npm::existing_platforms(dir) } else { vec![] };
+                    for p in stored.into_iter().chain(existing) {
                         if !o2.platforms.contains(&p) {
                             o2.platforms.push(p);
                         }
@@ -463,7 +471,7 @@ fn ensure(root: &Path) -> Result<()> {
                 }
             }
         }
-        let o = npm::InstallOpts { omit_dev: false, ignore_scripts: false, jobs: 16, quiet: false, platforms };
+        let o = npm::InstallOpts { omit_dev: false, ignore_scripts: false, jobs: 16, quiet: false, platforms, container_image: None };
         install_some(root, &o, Some(&need))?;
     }
     let db = Db::open(&home.db())?;
@@ -636,7 +644,7 @@ fn adopt(dirs: &[PathBuf], apply: bool) -> Result<()> {
         }
         let key = p.to_string_lossy().to_string();
         let r = if *e == "npm" {
-            let o = npm::InstallOpts { omit_dev: false, ignore_scripts: false, jobs: 16, quiet: true, platforms: vec![] };
+            let o = npm::InstallOpts { omit_dev: false, ignore_scripts: false, jobs: 16, quiet: true, platforms: vec![], container_image: None };
             install_some(p, &o, Some(&["npm"]))
         } else {
             eco::absorb(&home, p, e).and_then(|(idx, _)| {

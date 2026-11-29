@@ -99,7 +99,12 @@ fn mounts_root(svc: &Value, compose_dir: &Path, root: &Path) -> bool {
     false
 }
 
+/// Platform, a human reason, and the base image of the container running `root`.
 pub fn container_platform(root: &Path) -> Option<(Platform, String)> {
+    container(root).map(|(p, why, _)| (p, why))
+}
+
+pub fn container(root: &Path) -> Option<(Platform, String, String)> {
     let root = canon(root);
     let mut dir = Some(root.as_path());
     for _ in 0..3 {
@@ -147,7 +152,7 @@ pub fn container_platform(root: &Path) -> Option<(Platform, String)> {
                 let libc = if image.contains("alpine") { "musl" } else { "glibc" };
                 let p = Platform { os: "linux".into(), cpu, libc: libc.into() };
                 let why = format!("container {} ({image}) in {}", name.as_str().unwrap_or("?"), cf.file_name().unwrap().to_string_lossy());
-                return Some((p, why));
+                return Some((p, why, image));
             }
         }
         dir = d.parent();

@@ -392,6 +392,61 @@ pub struct InstallOpts {
     /// Target systems for native packages; empty = what the project was
     /// installed for before, else where it runs (see `detect_platforms`).
     pub platforms: Vec<Platform>,
+    /// Base image of the container that runs the project, for install
+    /// scripts that must run on its platform.
+    pub container_image: Option<String>,
+}
+
+/// Install scripts that only check or report and are redundant under lode:
+/// lode already places the right per-platform binary package
+/// (`@esbuild/linux-arm64`, `@swc/core-linux-arm64-gnu`, ...).
+fn script_redundant(e: &LockEntry) -> bool {
+    let major = |v: &str| v.split('.').next().and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+    let minor = |v: &str| v.split('.').nth(1).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0);
+    match e.name.as_str() {
+        "esbuild" | "@swc/core" | "@parcel/watcher" | "unrs-resolver" | "@tailwindcss/oxide" | "lightningcss" => true,
+        "@biomejs/biome" | "@rolldown/binding" | "oxc-resolver" => true,
+        // Donation banners.
+        "core-js" | "core-js-pure" | "es5-ext" => true,
+        // sharp >= 0.33 ships @img/sharp-<platform> packages; older versions download libvips.
+        "sharp" => major(&e.version) > 0 || minor(&e.version) >= 33,
+        _ => false,
+    }
+}
+
+/// Run install scripts for a container platform in a throwaway container of
+/// the project's base image, so they fetch or compile for Linux, not for
+/// this Mac. Returns false if Docker is not available.
+fn rebuild_in_container(root: &Path, image: &str, plat: &Platform, names: &[String], quiet: bool) -> Result<bool> {
+    let docker = std::process::Command::new("docker").args(["info", "--format", "{{.ServerVersion}}"]).output();
+    if !docker.map(|o| o.status.success()).unwrap_or(false) {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    let user = {
+        let (u, g) = unsafe { (libc::getuid(), libc::getgid()) };
+        format!("{u}:{g}")
+    };
+    #[cfg(not(unix))]
+    let user = "1000:1000".to_string();
+    let arch = if plat.cpu == "x64" { "amd64" } else { "arm64" };
+    if !quiet {
+        eprintln!("  running install scripts in {image} ({}): {}", plat.name(), names.join(", "));
+    }
+    let st = std::process::Command::new("docker")
+        .args(["run", "--rm", "--platform", &format!("linux/{arch}"), "--user", &user])
+        .args(["-e", "HOME=/tmp", "-e", "npm_config_cache=/tmp/.npm", "-e", "npm_config_update_notifier=false"])
+        .arg("-v")
+        .arg(format!("{}:/app", root.display()))
+        .args(["-w", "/app", image, "npm", "rebuild"])
+        .args(names)
+        .stdout(if quiet { std::process::Stdio::null() } else { std::process::Stdio::inherit() })
+        .status()
+        .context("running docker")?;
+    if !st.success() {
+        bail!("`npm rebuild {}` in {image} failed", names.join(" "));
+    }
+    Ok(true)
 }
 
 pub const PLATFORM_FILE: &str = ".lode-platforms";
@@ -405,6 +460,29 @@ pub fn stored_platforms(root: &Path) -> Vec<Platform> {
         .split_whitespace()
         .filter_map(Platform::parse)
         .collect()
+}
+
+/// Platforms the native packages already in node_modules were installed
+/// for (a darwin binary there means the project also runs on this Mac).
+/// Keeps a first `lode install` from dropping what is in use.
+pub fn existing_platforms(root: &Path) -> Vec<Platform> {
+    let Ok(lock) = read_lockfile(root) else { return vec![] };
+    let mut out: Vec<Platform> = Vec::new();
+    for e in &lock.entries {
+        if e.os.is_empty() || e.cpu.is_empty() || !root.join(&e.path).join("package.json").exists() {
+            continue;
+        }
+        let os = e.os.iter().find(|o| !o.starts_with('!'));
+        let cpu = e.cpu.iter().find(|c| !c.starts_with('!'));
+        if let (Some(os), Some(cpu)) = (os, cpu) {
+            let libc = e.libc.iter().find(|l| !l.starts_with('!')).cloned().unwrap_or_else(|| "glibc".into());
+            let p = Platform { os: os.clone(), cpu: cpu.clone(), libc };
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
 }
 
 /// Where does this project run? `lode.toml` (`[npm] platforms = [...]`)
@@ -656,7 +734,8 @@ pub fn install(home: &Home, auth: &Auth, root: &Path, o: &InstallOpts) -> Result
     let mut rebuilt: Vec<String> = Vec::new();
     let mut later: Vec<String> = Vec::new();
     if !o.ignore_scripts {
-        let scripted: Vec<&&LockEntry> = want.iter().filter(|e| e.has_install_script && !e.link).collect();
+        let scripted: Vec<&&LockEntry> =
+            want.iter().filter(|e| e.has_install_script && !e.link && !script_redundant(e)).collect();
         let mut names: Vec<String> =
             scripted.iter().filter(|e| host_target && host.accepts(e)).map(|e| e.name.clone()).collect();
         later = scripted.iter().filter(|e| foreign.iter().any(|p| p.accepts(e))).map(|e| e.name.clone()).collect();
@@ -679,6 +758,15 @@ pub fn install(home: &Home, auth: &Auth, root: &Path, o: &InstallOpts) -> Result
                 bail!("`npm rebuild {}` failed", names.join(" "));
             }
             rebuilt = names;
+        }
+        // Foreign platform: run them where they belong (a container of the
+        // project's image), then nothing is left over.
+        if !later.is_empty() {
+            if let (Some(image), Some(plat)) = (o.container_image.as_deref(), foreign.first()) {
+                if rebuild_in_container(root, image, plat, &later, o.quiet)? {
+                    rebuilt.extend(later.drain(..));
+                }
+            }
         }
     }
 
