@@ -546,8 +546,69 @@ pub fn is_current(root: &Path) -> bool {
     std::fs::read_to_string(root.join("node_modules").join(STATE_FILE)).map(|s| s.trim() == want).unwrap_or(false)
 }
 
+/// npm range -> Cargo `VersionReq`, for the common forms. `None` = not checkable here
+/// (tags, urls, aliases, `||`), so the caller skips it instead of guessing.
+fn npm_req(spec: &str) -> Option<semver::VersionReq> {
+    let s = spec.trim();
+    if s.is_empty() || s.contains("||") || s.contains(':') || s.contains('/') || s.contains(" - ") {
+        return None;
+    }
+    if s == "*" || s == "latest" || s == "x" {
+        return semver::VersionReq::parse("*").ok();
+    }
+    let parts: Vec<String> = s
+        .split_whitespace()
+        .map(|p| {
+            let p = p.replace(".x", ".*").replace(".X", ".*");
+            // npm: a bare version is exact; Cargo would read it as ^.
+            if p.chars().next().map_or(false, |c| c.is_ascii_digit()) { format!("={p}") } else { p }
+        })
+        .collect();
+    semver::VersionReq::parse(&parts.join(", ")).ok()
+}
+
+/// Like `npm ci`: refuse a lockfile that no longer satisfies package.json.
+/// npm install would quietly re-resolve; installing the stale lock instead
+/// silently ships an older version than package.json asks for.
+fn check_in_sync(root: &Path, lock: &Lockfile) -> Result<()> {
+    let Ok(raw) = std::fs::read(root.join("package.json")) else { return Ok(()) };
+    let pkg: Value = serde_json::from_slice(&raw)?;
+    let have: BTreeMap<&str, &str> = lock
+        .entries
+        .iter()
+        .filter_map(|e| e.path.strip_prefix("node_modules/").filter(|n| !n.contains("node_modules/")).map(|n| (n, e.version.as_str())))
+        .collect();
+    let mut bad = Vec::new();
+    for kind in ["dependencies", "devDependencies", "optionalDependencies"] {
+        let Some(m) = pkg.get(kind).and_then(|x| x.as_object()) else { continue };
+        for (name, spec) in m {
+            let Some(spec) = spec.as_str() else { continue };
+            let Some(req) = npm_req(spec) else { continue };
+            match have.get(name.as_str()) {
+                None if kind == "optionalDependencies" => {}
+                None => bad.push(format!("{name} {spec}: not in package-lock.json")),
+                Some(v) => {
+                    if let Ok(v) = semver::Version::parse(v) {
+                        if !req.matches(&v) && v.pre.is_empty() {
+                            bad.push(format!("{name} {spec}: lockfile has {v}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if bad.is_empty() || std::env::var_os("LODE_ALLOW_STALE_LOCK").is_some() {
+        return Ok(());
+    }
+    Err(anyhow!(
+        "package-lock.json is out of sync with package.json:\n  {}\nRun `npm install --package-lock-only` and commit the lockfile (or set LODE_ALLOW_STALE_LOCK=1).",
+        bad.join("\n  ")
+    ))
+}
+
 pub fn install(home: &Home, auth: &Auth, root: &Path, o: &InstallOpts) -> Result<InstallReport> {
     let lock = read_lockfile(root)?;
+    check_in_sync(root, &lock)?;
     let plats: Vec<Platform> = if o.platforms.is_empty() { vec![Platform::host()] } else { o.platforms.clone() };
     let reach = reachable(&lock, o.omit_dev, &plats);
     let mut want: Vec<&LockEntry> = Vec::new();
