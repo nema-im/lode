@@ -671,12 +671,20 @@ pub fn install(home: &Home, auth: &Auth, root: &Path, o: &InstallOpts) -> Result
                 };
                 let r = (|| -> Result<()> {
                     let url = e.resolved.as_deref().ok_or_else(|| anyhow!("no \"resolved\" URL"))?;
-                    if !url.starts_with("http") {
-                        bail!("unsupported source {url} (git/file deps are not handled yet)");
-                    }
-                    let data = match e.integrity.as_deref().and_then(npm_cache_get) {
-                        Some(d) => d,
-                        None => crate::registry::fetch(&agent, auth, url)?,
+                    let data = if let Some(rel) = url.strip_prefix("file:").filter(|f| f.ends_with(".tgz") || f.ends_with(".tar.gz")) {
+                        // Local tarball (`npm install ./vendor/x.tgz`). Only with an integrity:
+                        // the store key would otherwise be just the path, shared by every project.
+                        if e.integrity.is_none() {
+                            bail!("local tarball {url} has no integrity in package-lock.json; run `npm install` once to record it");
+                        }
+                        std::fs::read(root.join(rel)).with_context(|| format!("reading {}", root.join(rel).display()))?
+                    } else if !url.starts_with("http") {
+                        bail!("unsupported source {url} (git and folder deps are not handled yet)");
+                    } else {
+                        match e.integrity.as_deref().and_then(npm_cache_get) {
+                            Some(d) => d,
+                            None => crate::registry::fetch(&agent, auth, url)?,
+                        }
                     };
                     if let Some(sri) = &e.integrity {
                         verify(&data, sri)?;
