@@ -1,6 +1,6 @@
 [package]
 name = "lode-pm"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "One content-addressed store for npm, pip and cargo projects: dedupe, track last use, evict what is cold, restore on demand."
 license = "MIT"

@@ -150,9 +150,18 @@ fn this_cpu() -> &'static str {
         a => a,
     }
 }
+/// The C library of the system lode runs on, not of the lode binary: the
+/// release binary is static musl and also runs on Debian (glibc) images.
 fn this_libc() -> &'static str {
-    if cfg!(target_env = "musl") {
-        "musl"
+    if cfg!(target_os = "linux") {
+        let musl = std::fs::read_dir("/lib")
+            .map(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().starts_with("ld-musl-")))
+            .unwrap_or(false);
+        if musl {
+            "musl"
+        } else {
+            "glibc"
+        }
     } else {
         "glibc"
     }
