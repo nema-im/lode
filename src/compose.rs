@@ -105,10 +105,18 @@ pub fn container_platform(root: &Path) -> Option<(Platform, String)> {
 }
 
 pub fn container(root: &Path) -> Option<(Platform, String, String)> {
+    // Several services may mount the directory (a PHP web server and a Node
+    // container, say): the one with a Node image runs the node_modules.
+    let all = containers(root);
+    all.iter().find(|c| c.2.contains("node")).or(all.first()).cloned()
+}
+
+fn containers(root: &Path) -> Vec<(Platform, String, String)> {
+    let mut found = Vec::new();
     let root = canon(root);
     let mut dir = Some(root.as_path());
     for _ in 0..3 {
-        let d = dir?;
+        let Some(d) = dir else { break };
         for f in FILES {
             let cf = d.join(f);
             let Ok(text) = std::fs::read_to_string(&cf) else { continue };
@@ -152,10 +160,13 @@ pub fn container(root: &Path) -> Option<(Platform, String, String)> {
                 let libc = if image.contains("alpine") { "musl" } else { "glibc" };
                 let p = Platform { os: "linux".into(), cpu, libc: libc.into() };
                 let why = format!("container {} ({image}) in {}", name.as_str().unwrap_or("?"), cf.file_name().unwrap().to_string_lossy());
-                return Some((p, why, image));
+                found.push((p, why, image));
             }
+        }
+        if !found.is_empty() {
+            break; // the nearest compose file decides
         }
         dir = d.parent();
     }
-    None
+    found
 }

@@ -407,7 +407,7 @@ fn script_redundant(e: &LockEntry) -> bool {
         "esbuild" | "@swc/core" | "@parcel/watcher" | "unrs-resolver" | "@tailwindcss/oxide" | "lightningcss" => true,
         "@biomejs/biome" | "@rolldown/binding" | "oxc-resolver" => true,
         // Donation banners.
-        "core-js" | "core-js-pure" | "es5-ext" => true,
+        "core-js" | "core-js-pure" | "es5-ext" | "swiper" => true,
         // sharp >= 0.33 ships @img/sharp-<platform> packages; older versions download libvips.
         "sharp" => major(&e.version) > 0 || minor(&e.version) >= 33,
         _ => false,

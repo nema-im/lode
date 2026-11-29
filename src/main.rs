@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 const HELP: &str = "lode - one store for npm, bun, yarn, python, cargo, composer, cocoapods, gradle, go and .net projects
 
 USAGE
-  lode install [DIR] [--omit-dev] [--ignore-scripts] [-j N]
+  lode install [DIR] [--omit-dev] [--ignore-scripts] [--only npm,python,...] [--platform P] [-j N]
                          install from the lockfile(s) found in DIR
   lode run SCRIPT [ARGS]  restore if needed, mark used, run (npm run / uv run / cargo run)
   lode exec CMD [ARGS]    restore if needed, mark used, run CMD in the project
@@ -153,7 +153,7 @@ fn positional(args: &[String]) -> Vec<&String> {
             skip = false;
             continue;
         }
-        if a == "-j" {
+        if a == "-j" || a == "--only" || a == "--platform" {
             skip = true;
             continue;
         }
@@ -184,7 +184,9 @@ fn run(args: &[String]) -> Result<()> {
                     .collect::<Result<_>>()?,
                 container_image: None,
             };
-            install(&dir, &o)
+            // --only npm,python: just these ecosystems of the directory.
+            let only: Option<Vec<&str>> = opt(rest, "--only").map(|v| v.split(',').collect());
+            install_some(&dir, &o, only.as_deref())
         }
         "run" | "exec" => {
             if rest.is_empty() {
@@ -343,9 +345,6 @@ fn run(args: &[String]) -> Result<()> {
     }
 }
 
-fn install(dir: &Path, o: &npm::InstallOpts) -> Result<()> {
-    install_some(dir, o, None)
-}
 
 fn install_some(dir: &Path, o: &npm::InstallOpts, only: Option<&[&str]>) -> Result<()> {
     let home = Home::open()?;
