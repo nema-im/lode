@@ -88,10 +88,21 @@ pub fn put(home: &Home, data: &[u8], exec: bool) -> Result<String> {
     Ok(hash)
 }
 
-fn unique() -> u64 {
+/// Temp-name suffix. The pid alone is not unique: CI jobs in separate containers
+/// share one store and often have the same pid, so each process also gets a
+/// random-ish seed from its start time, pid and hostname (the container id).
+pub(crate) fn unique() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::OnceLock;
     static N: AtomicU64 = AtomicU64::new(0);
-    N.fetch_add(1, Ordering::Relaxed)
+    static SEED: OnceLock<String> = OnceLock::new();
+    let seed = SEED.get_or_init(|| {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+        let h = blake3::hash(format!("{nanos}-{}-{host}", std::process::id()).as_bytes()).to_hex();
+        h[..12].to_string()
+    });
+    format!("{seed}-{}", N.fetch_add(1, Ordering::Relaxed))
 }
 
 #[cfg(unix)]

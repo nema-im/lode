@@ -284,7 +284,7 @@ pub fn absorb(home: &Home, root: &Path, eco: &str) -> Result<(PackageIndex, u64)
                 } else {
                     // First time we see this content: clone it into the store.
                     std::fs::create_dir_all(cas.parent().unwrap())?;
-                    let tmp = home.tmp().join(format!("a-{}-{}", std::process::id(), hash));
+                    let tmp = home.tmp().join(format!("a-{}-{}-{}", std::process::id(), crate::store::unique(), hash));
                     if std::fs::copy(&p, &tmp).is_ok() {
                         let _ = std::fs::rename(&tmp, &cas);
                     }
