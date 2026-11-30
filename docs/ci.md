@@ -25,7 +25,7 @@ finished images and never run `npm ci` themselves.
    ```yaml
    build_image:
      image:
-       name: ghcr.io/nema-im/lode-kaniko:0.1
+       name: ghcr.io/nema-im/lode-kaniko:0.2
        entrypoint: [""]
      variables:
        LODE_HOME: /lode
@@ -63,11 +63,17 @@ finished images and never run `npm ci` themselves.
 
    and build with `--build-arg DEPS=lode --skip-unused-stages`.
 
-3. Private registries: `${VAR}` in `.npmrc` is taken from the job
+3. Tools: the job image needs no node, bun, uv or php. lode fetches what
+   the project pins into `/lode/tools` once, and every later job on the
+   runner reuses it. `LODE_TOOLS=lode` makes jobs ignore tools baked into
+   the image (reproducible across images); `lode tools install node@22`
+   warms the store ahead of time.
+
+4. Private registries: `${VAR}` in `.npmrc` is taken from the job
    environment (for GitLab's package registry, `GITLAB_TOKEN: $CI_JOB_TOKEN`
    or a deploy token).
 
-4. Keep the store in bounds now and then (a scheduled pipeline):
+5. Keep the store in bounds now and then (a scheduled pipeline):
    `LODE_HOME=/lode LODE_MAX_STORE_GB=50 lode gc`.
 
 ## GitHub Actions (hosted runners)
@@ -91,6 +97,6 @@ Copy the binary into a build stage and give it a BuildKit cache mount; all
 builds on that machine share the store:
 
 ```dockerfile
-COPY --from=ghcr.io/nema-im/lode:0.1 /usr/local/bin/lode /usr/local/bin/lode
+COPY --from=ghcr.io/nema-im/lode:0.2 /usr/local/bin/lode /usr/local/bin/lode
 RUN --mount=type=cache,id=lode,target=/root/.lode lode install --omit-dev
 ```

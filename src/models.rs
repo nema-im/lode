@@ -101,7 +101,7 @@ fn agent() -> ureq::Agent {
 }
 
 fn get(agent: &ureq::Agent, url: &str) -> Result<ureq::Response> {
-    let mut req = agent.get(url).set("user-agent", "lode/0.1");
+    let mut req = agent.get(url).set("user-agent", concat!("lode/", env!("CARGO_PKG_VERSION")));
     if let Some(t) = token() {
         req = req.set("authorization", &format!("Bearer {t}"));
     }

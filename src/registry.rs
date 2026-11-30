@@ -101,7 +101,7 @@ fn get(agent: &ureq::Agent, auth: &Auth, url: &str) -> Result<Vec<u8>> {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(400 * (1 << attempt)));
         }
-        let mut req = agent.get(url).set("user-agent", "lode/0.1");
+        let mut req = agent.get(url).set("user-agent", concat!("lode/", env!("CARGO_PKG_VERSION")));
         if let Some(t) = auth.token_for(url) {
             req = req.set("authorization", &format!("Bearer {t}"));
         }
