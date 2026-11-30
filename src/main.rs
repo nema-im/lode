@@ -61,7 +61,7 @@ ENVIRONMENT
   LODE_TOOLS              auto (system tool if it matches the pin, else lode's) | lode | system
   LODE_<TOOL>_VERSION     override a project's pin, e.g. LODE_NODE_VERSION=22
   LODE_TOOLS_STRICT=1     refuse tool downloads without a published checksum (static PHP)
-  LODE_ALLOW_STALE_LOCK=1 install a package-lock.json that is out of sync
+  LODE_ALLOW_STALE_LOCK=1 install a package-lock.json / uv.lock that is out of sync
 ";
 
 fn main() {
@@ -424,7 +424,8 @@ fn install_some(dir: &Path, o: &npm::InstallOpts, only: Option<&[&str]>) -> Resu
                 }
             }
             "python" => {
-                other::python_install(&home, dir, o.quiet)?;
+                let venv = other::python_install(&home, dir, o.omit_dev, o.quiet)?;
+                db.set_project_dir(&key, eco, &venv.to_string_lossy())?;
                 if !o.quiet {
                     println!("python: synced in {:.1}s", t0.elapsed().as_secs_f64());
                 }
@@ -470,7 +471,7 @@ fn ensure(root: &Path) -> Result<()> {
         let current = match eco {
             // Running something here needs this machine's native packages too.
             npm::ECO => npm::is_current(root) && npm::stored_platforms(root).iter().any(|p| p.is_host()),
-            "python" => other::python_is_current(root),
+            "python" => other::recorded_venv(&db, root).join("pyvenv.cfg").exists(),
             "cargo" => true, // cargo rebuilds target/ on its own
             "models" => models::is_current(root),
             e => eco::is_current(root, e),
@@ -639,7 +640,7 @@ fn adopt(dirs: &[PathBuf], apply: bool) -> Result<()> {
     let free0 = free_bytes(&home.root);
     for (p, e) in &projects {
         let show = p.to_string_lossy().replacen(&home::dirs_home().to_string_lossy().to_string(), "~", 1);
-        let art = artifacts(p, e);
+        let art = artifacts(&db, p, e);
         let why = if *e == "npm" && npm::is_current(p) {
             Some("already on lode")
         } else if art.is_empty() {
@@ -699,10 +700,10 @@ fn adopt(dirs: &[PathBuf], apply: bool) -> Result<()> {
     Ok(())
 }
 
-fn artifacts(root: &Path, eco: &str) -> Vec<PathBuf> {
+fn artifacts(db: &Db, root: &Path, eco: &str) -> Vec<PathBuf> {
     match eco {
         "npm" => npm::artifact_dirs(root),
-        "python" | "cargo" => other::artifact_dirs(root, eco),
+        "python" | "cargo" => other::artifact_dirs(db, root, eco),
         e => eco::artifact_dirs(root, e),
     }
 }
@@ -724,7 +725,7 @@ fn status(all: bool) -> Result<()> {
     println!("\n{:<9} {:<7} {:>10} {:>10}  project", "state", "eco", "last use", "on disk");
     for p in &projects {
         let root = Path::new(&p.path);
-        let art = artifacts(root, &p.eco);
+        let art = artifacts(&db, root, &p.eco);
         let is_cold = p.state == "flowing" && p.last_used < cold_cut && !art.is_empty();
         let size: u64 = if all || is_cold { art.iter().map(|a| dir_size(a)).sum() } else { 0 };
         let state = if p.state == "ebbed" {
@@ -779,7 +780,7 @@ fn gc(dry: bool) -> Result<()> {
             }
             continue;
         }
-        let art = artifacts(root, &p.eco);
+        let art = artifacts(&db, root, &p.eco);
         if art.is_empty() {
             continue;
         }

@@ -432,7 +432,7 @@ pub fn uv_env(home: &Home, root: &Path) -> Vec<(String, OsString)> {
     if std::env::var_os("UV_PYTHON").is_none() {
         if let Some(py) = pins::python_for_uv(root) {
             v.push(("UV_PYTHON".into(), py.into()));
-        } else if !root.join(".venv").exists() {
+        } else if !crate::other::venv_dir(root).exists() {
             // A new venv without a pin: the lowest Python the project allows,
             // not the newest uv knows (wheels in uv.lock may not exist for it yet).
             if let Some(py) = pins::python_floor(root) {

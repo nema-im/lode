@@ -32,7 +32,9 @@ impl Db {
                 last_used INTEGER NOT NULL, fetched_at INTEGER NOT NULL, PRIMARY KEY(eco, key));
              CREATE TABLE IF NOT EXISTS refs(
                 path TEXT NOT NULL, eco TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(path, eco, key));
-             CREATE INDEX IF NOT EXISTS refs_key ON refs(eco, key);",
+             CREATE INDEX IF NOT EXISTS refs_key ON refs(eco, key);
+             CREATE TABLE IF NOT EXISTS project_dirs(
+                path TEXT NOT NULL, eco TEXT NOT NULL, dir TEXT NOT NULL, PRIMARY KEY(path, eco));",
         )?;
         Ok(Db { c })
     }
@@ -100,7 +102,22 @@ impl Db {
             .optional()?)
     }
 
+    /// Where a project keeps its installed part when that is not the default
+    /// (a virtualenv from UV_PROJECT_ENVIRONMENT, say).
+    pub fn set_project_dir(&self, path: &str, eco: &str, dir: &str) -> Result<()> {
+        self.c.execute(
+            "INSERT INTO project_dirs(path, eco, dir) VALUES(?1, ?2, ?3) ON CONFLICT(path, eco) DO UPDATE SET dir=?3",
+            params![path, eco, dir],
+        )?;
+        Ok(())
+    }
+
+    pub fn project_dir(&self, path: &str, eco: &str) -> Result<Option<String>> {
+        Ok(self.c.query_row("SELECT dir FROM project_dirs WHERE path=?1 AND eco=?2", params![path, eco], |r| r.get(0)).optional()?)
+    }
+
     pub fn forget_project(&self, path: &str, eco: &str) -> Result<()> {
+        self.c.execute("DELETE FROM project_dirs WHERE path=?1 AND eco=?2", params![path, eco])?;
         self.c.execute("DELETE FROM refs WHERE path=?1 AND eco=?2", params![path, eco])?;
         self.c.execute("DELETE FROM projects WHERE path=?1 AND eco=?2", params![path, eco])?;
         Ok(())
