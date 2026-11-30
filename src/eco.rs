@@ -13,12 +13,13 @@
 
 use crate::home::{dirs_home, Home};
 use crate::store::{self, Entry, PackageIndex};
+use crate::tools;
 use anyhow::{bail, Context, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const ALL: &[&str] = &["npm", "bun", "yarn", "python", "cargo", "composer", "pods", "gradle", "go", "dotnet", "models"];
+pub const ALL: &[&str] = &["npm", "bun", "pnpm", "yarn", "python", "cargo", "composer", "pods", "gradle", "go", "dotnet", "models"];
 
 fn has_ext(root: &Path, ext: &str) -> bool {
     std::fs::read_dir(root)
@@ -33,6 +34,8 @@ pub fn detect(root: &Path) -> Vec<&'static str> {
         v.push("npm");
     } else if f("bun.lock") || f("bun.lockb") {
         v.push("bun");
+    } else if f("pnpm-lock.yaml") {
+        v.push("pnpm");
     } else if f("yarn.lock") {
         v.push("yarn");
     }
@@ -69,6 +72,7 @@ pub fn lockfiles(eco: &str) -> &'static [&'static str] {
         "npm" => &["package-lock.json", "node_modules/.package-lock.json", "node_modules/.lode-state"],
         "bun" => &["bun.lock", "bun.lockb", "node_modules"],
         "yarn" => &["yarn.lock", "node_modules/.yarn-integrity", "node_modules"],
+        "pnpm" => &["pnpm-lock.yaml", "node_modules/.modules.yaml", "node_modules"],
         "python" => &["uv.lock", ".venv/pyvenv.cfg"],
         "cargo" => &["Cargo.lock", "target/.rustc_info.json"],
         "composer" => &["composer.lock", "vendor/autoload.php"],
@@ -79,34 +83,6 @@ pub fn lockfiles(eco: &str) -> &'static [&'static str] {
         "models" => &["lode.toml"],
         _ => &[],
     }
-}
-
-/// Find a tool on PATH or in the usual per-user install locations.
-pub fn tool(name: &str) -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("PATH") {
-        for d in std::env::split_paths(&p) {
-            let c = d.join(name);
-            if c.is_file() {
-                return Some(c);
-            }
-        }
-    }
-    let h = dirs_home();
-    let extra = [
-        h.join(".bun/bin"),
-        h.join(".cargo/bin"),
-        h.join(".dotnet"),
-        h.join("go/bin"),
-        PathBuf::from("/usr/local/share/dotnet"),
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-        PathBuf::from("/usr/local/go/bin"),
-    ];
-    extra.into_iter().map(|d| d.join(name)).find(|c| c.is_file())
-}
-
-fn need(name: &str, hint: &str) -> Result<PathBuf> {
-    tool(name).with_context(|| format!("`{name}` not found ({hint})"))
 }
 
 fn run(mut c: Command, what: &str, quiet: bool) -> Result<()> {
@@ -123,37 +99,38 @@ fn run(mut c: Command, what: &str, quiet: bool) -> Result<()> {
 pub fn install(home: &Home, root: &Path, eco: &str, quiet: bool) -> Result<()> {
     let cache = home.root.join("cache").join(eco);
     std::fs::create_dir_all(&cache)?;
+    let tool = |name: &str| tools::get(home, root, name);
     match eco {
         "bun" => {
-            let mut c = Command::new(need("bun", "https://bun.sh")?);
+            let mut c = tool("bun")?.command();
             c.args(["install", "--frozen-lockfile"]).current_dir(root);
             c.env("BUN_INSTALL_CACHE_DIR", &cache);
             run(c, "bun install", quiet)
         }
         "yarn" => {
             let berry = root.join(".yarnrc.yml").exists();
-            let mut c = match tool("yarn") {
-                Some(y) => Command::new(y),
-                None => {
-                    let mut c = Command::new(need("corepack", "install Node.js >= 16")?);
-                    c.arg("yarn");
-                    c
-                }
-            };
+            let mut c = tool("yarn")?.command();
             c.arg("install").arg(if berry { "--immutable" } else { "--frozen-lockfile" }).current_dir(root);
             if !berry {
                 c.env("YARN_CACHE_FOLDER", &cache);
             }
             run(c, "yarn install", quiet)
         }
+        "pnpm" => {
+            let mut c = tool("pnpm")?.command();
+            c.args(["install", "--frozen-lockfile"]).current_dir(root);
+            // pnpm's own content-addressed store, kept with lode's caches.
+            c.env("npm_config_store_dir", &cache);
+            run(c, "pnpm install", quiet)
+        }
         "composer" => {
-            let mut c = Command::new(need("composer", "https://getcomposer.org")?);
+            let mut c = tool("composer")?.command();
             c.args(["install", "--no-interaction", "--no-progress"]).current_dir(root);
             c.env("COMPOSER_CACHE_DIR", &cache);
             run(c, "composer install", quiet)
         }
         "pods" => {
-            let mut c = Command::new(need("pod", "gem install cocoapods / brew install cocoapods")?);
+            let mut c = tool("pod")?.command();
             c.args(["install"]).current_dir(root);
             run(c, "pod install", quiet)
         }
@@ -165,16 +142,17 @@ pub fn install(home: &Home, root: &Path, eco: &str, quiet: bool) -> Result<()> {
                 return Ok(());
             }
             let mut c = Command::new(w);
+            tool("java")?.apply(&mut c);
             c.args(["--version", "-q"]).current_dir(root);
             run(c, "gradlew --version", true)
         }
         "go" => {
-            let mut c = Command::new(need("go", "https://go.dev/dl")?);
+            let mut c = tool("go")?.command();
             c.args(["mod", "download"]).current_dir(root);
             run(c, "go mod download", quiet)
         }
         "dotnet" => {
-            let mut c = Command::new(need("dotnet", "https://dot.net")?);
+            let mut c = tool("dotnet")?.command();
             c.args(["restore"]).current_dir(root);
             run(c, "dotnet restore", quiet)
         }
@@ -184,7 +162,7 @@ pub fn install(home: &Home, root: &Path, eco: &str, quiet: bool) -> Result<()> {
 
 pub fn is_current(root: &Path, eco: &str) -> bool {
     match eco {
-        "bun" | "yarn" => root.join("node_modules").exists(),
+        "bun" | "yarn" | "pnpm" => root.join("node_modules").exists(),
         "composer" => root.join("vendor").exists(),
         "pods" => root.join("Pods").exists(),
         "dotnet" => root.join("obj").exists(),
@@ -195,7 +173,7 @@ pub fn is_current(root: &Path, eco: &str) -> bool {
 /// The disposable, re-creatable part of a project.
 pub fn artifact_dirs(root: &Path, eco: &str) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = match eco {
-        "bun" | "yarn" => vec![root.join("node_modules")],
+        "bun" | "yarn" | "pnpm" => vec![root.join("node_modules")],
         "composer" => vec![root.join("vendor")],
         "pods" => vec![root.join("Pods")],
         "dotnet" => {
@@ -308,7 +286,7 @@ pub struct GlobalGc {
     pub paths: Vec<PathBuf>,
 }
 
-fn rm_rf_writable(p: &Path) -> Result<()> {
+pub fn rm_rf_writable(p: &Path) -> Result<()> {
     // Go and some others make their cache read-only.
     #[cfg(unix)]
     {

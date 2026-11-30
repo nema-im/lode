@@ -6,59 +6,42 @@
 //! lockfile stays, so the next use restores the exact same versions.
 
 use crate::home::Home;
+use crate::tools;
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-pub fn uv_env(home: &Home, cmd: &mut Command) {
-    cmd.env("UV_CACHE_DIR", home.uv_cache());
-    if std::env::var_os("UV_LINK_MODE").is_none() {
-        cmd.env("UV_LINK_MODE", if cfg!(target_os = "macos") { "clone" } else { "hardlink" });
-    }
-}
 
 pub fn python_install(home: &Home, root: &Path, quiet: bool) -> Result<()> {
+    let uv = tools::get(home, root, "uv")?;
     let run = |args: &[&str]| -> Result<()> {
-        let mut c = Command::new("uv");
+        let mut c = uv.command();
         c.args(args).current_dir(root);
-        uv_env(home, &mut c);
         if quiet {
             c.stdout(std::process::Stdio::null());
         }
-        let st = c.status().context("running uv (is it installed? https://docs.astral.sh/uv/)")?;
+        let st = c.status().context("running uv")?;
         if !st.success() {
             bail!("`uv {}` failed", args.join(" "));
         }
         Ok(())
     };
     if root.join("uv.lock").exists() || root.join("pyproject.toml").exists() {
-        run(&["sync"])
+        run(&["sync"])?;
     } else {
         if !root.join(".venv").exists() {
             run(&["venv", ".venv"])?;
         }
-        run(&["pip", "install", "--python", ".venv", "-r", "requirements.txt"])
+        run(&["pip", "install", "--python", ".venv", "-r", "requirements.txt"])?;
     }
+    tools::record_python(home, root, &root.join(".venv"));
+    Ok(())
 }
 
 pub fn python_is_current(root: &Path) -> bool {
     root.join(".venv").exists()
 }
 
-/// `cargo` from PATH, else rustup's default location.
-pub fn cargo_bin() -> PathBuf {
-    let on_path = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).any(|d| d.join("cargo").exists()))
-        .unwrap_or(false);
-    if on_path {
-        return PathBuf::from("cargo");
-    }
-    let home = std::env::var_os("CARGO_HOME").map(PathBuf::from).unwrap_or_else(|| crate::home::dirs_home().join(".cargo"));
-    home.join("bin").join("cargo")
-}
-
-pub fn cargo_install(root: &Path, quiet: bool) -> Result<()> {
-    let mut c = Command::new(cargo_bin());
+pub fn cargo_install(home: &Home, root: &Path, quiet: bool) -> Result<()> {
+    let mut c = tools::get(home, root, "cargo")?.command();
     c.args(["fetch", "--locked"]).current_dir(root);
     if quiet {
         c.stdout(std::process::Stdio::null());
@@ -80,12 +63,13 @@ pub fn artifact_dirs(root: &Path, eco: &str) -> Vec<PathBuf> {
 }
 
 pub fn uv_prune(home: &Home, dry_run: bool) -> Result<()> {
-    if dry_run || Command::new("uv").arg("--version").output().is_err() {
+    if dry_run {
         return Ok(());
     }
-    let mut c = Command::new("uv");
+    // Only a uv that is already there; never download one just to prune.
+    let Some(uv) = tools::find(home, &home.root, "uv") else { return Ok(()) };
+    let mut c = uv.command();
     c.args(["cache", "prune"]);
-    uv_env(home, &mut c);
     let _ = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
     Ok(())
 }

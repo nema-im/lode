@@ -8,6 +8,9 @@
 //! pkgs/npm/<key>.json  file list of one package version (path -> hash)
 //! tmp/                 downloads and atomic writes
 //! uv/                  uv's cache (Python), shared by all projects
+//! tools/<name>/<version>-<platform>/  toolchains lode provisioned (node, bun, uv, ...)
+//! tools/python/        Pythons uv downloaded (UV_PYTHON_INSTALL_DIR)
+//! tools/rustup/<platform>/  a rustup of lode's own, when the system has none
 //! lode.db              projects, packages, references, last use
 //! ```
 
@@ -23,7 +26,7 @@ impl Home {
             Some(p) => PathBuf::from(p),
             None => dirs_home().join(".lode"),
         };
-        for d in ["files", "pkgs/npm", "trees/npm", "tmp", "uv"] {
+        for d in ["files", "pkgs/npm", "trees/npm", "tmp", "uv", "tools"] {
             std::fs::create_dir_all(root.join(d))?;
         }
         Ok(Home { root })

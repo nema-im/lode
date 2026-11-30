@@ -10,13 +10,14 @@ mod npm;
 mod other;
 mod registry;
 mod store;
+mod tools;
 
 use anyhow::{bail, Context, Result};
 use db::Db;
 use home::{now, Home, Policy};
 use std::path::{Path, PathBuf};
 
-const HELP: &str = "lode - one store for npm, bun, yarn, python, cargo, composer, cocoapods, gradle, go and .net projects
+const HELP: &str = "lode - one store for npm, bun, pnpm, yarn, python, cargo, composer, cocoapods, gradle, go and .net projects
 
 USAGE
   lode install [DIR] [--omit-dev] [--ignore-scripts] [--only npm,python,...] [--platform P] [-j N]
@@ -36,6 +37,12 @@ USAGE
                          declare a model in this project's lode.toml and fetch it
   lode model list         cached models, size, last use, which projects declare them
   lode model rm ORG/NAME  remove a model from the cache
+  lode tools [list]       toolchains lode provisioned (node, bun, uv, php, ...): size, last use, projects
+  lode tools which NAME   the tool this project gets (version, origin, why), fetched if needed
+  lode tools install NAME[@VERSION]
+                         provision a tool for this project (or that version) now
+  lode tools rm NAME[@VERSION]
+                         remove provisioned tool versions
   lode gradle             Gradle versions, which project uses which, what ~/.gradle holds
   lode status             store size, projects, what is cold
   lode gc [--dry-run]     evict cold projects and unused packages
@@ -51,6 +58,10 @@ ENVIRONMENT
   LODE_LINK               clone | hardlink | copy (default: clone on macOS, hardlink elsewhere)
   LODE_MIRROR             registry mirror tried first (e.g. a proxy on the CI runner)
   LODE_AUTO_RESTORE=1     the shell hook restores evicted projects on cd
+  LODE_TOOLS              auto (system tool if it matches the pin, else lode's) | lode | system
+  LODE_<TOOL>_VERSION     override a project's pin, e.g. LODE_NODE_VERSION=22
+  LODE_TOOLS_STRICT=1     refuse tool downloads without a published checksum (static PHP)
+  LODE_ALLOW_STALE_LOCK=1 install a package-lock.json that is out of sync
 ";
 
 fn main() {
@@ -196,35 +207,44 @@ fn run(args: &[String]) -> Result<()> {
             let root = project_root(&here).context("not inside a project (no lockfile found)")?;
             ensure(&root)?;
             let eco = ecosystems(&root);
+            let home = Home::open()?;
+            let get = |t: &str| tools::get(&home, &root, t);
             let mut c = if cmd == "exec" {
                 let mut c = std::process::Command::new(&rest[0]);
                 c.args(&rest[1..]);
+                // The project's tools on PATH, so `lode exec node x.js` gets the pinned node.
+                for e in &eco {
+                    for t in tools::for_ecosystem(e, &root) {
+                        match get(t) {
+                            Ok(t) => t.apply(&mut c),
+                            Err(err) => eprintln!("lode: {err:#}"),
+                        }
+                    }
+                }
                 c
             } else if eco.contains(&npm::ECO) {
-                let mut c = std::process::Command::new("npm");
+                let mut c = get("node")?.sibling("npm");
                 c.arg("run").args(rest);
                 c
-            } else if eco.contains(&"bun") || eco.contains(&"yarn") {
-                let t = if eco.contains(&"bun") { "bun" } else { "yarn" };
-                let mut c = std::process::Command::new(eco::tool(t).unwrap_or_else(|| t.into()));
+            } else if let Some(t) = ["bun", "pnpm", "yarn"].into_iter().find(|t| eco.contains(t)) {
+                let mut c = get(t)?.command();
                 c.arg("run").args(rest);
                 c
             } else if eco.contains(&"python") {
-                let mut c = std::process::Command::new("uv");
+                let mut c = get("uv")?.command();
                 c.arg("run").args(rest);
-                other::uv_env(&Home::open()?, &mut c);
                 c
             } else if eco.contains(&"cargo") {
-                let mut c = std::process::Command::new(other::cargo_bin());
+                let mut c = get("cargo")?.command();
                 c.arg("run").arg("--").args(rest);
                 c
             } else {
-                bail!("`lode run` knows npm, bun, yarn, python and cargo projects; use `lode exec CMD`");
+                bail!("`lode run` knows npm, bun, pnpm, yarn, python and cargo projects; use `lode exec CMD`");
             };
-            if eco.iter().any(|e| matches!(*e, "npm" | "bun" | "yarn")) {
+            if eco.iter().any(|e| matches!(*e, "npm" | "bun" | "yarn" | "pnpm")) {
                 // npm-style PATH so `lode exec tsc` finds local bins.
                 let bin = root.join("node_modules/.bin");
-                let path = std::env::var_os("PATH").unwrap_or_default();
+                let path = c.get_envs().find(|(k, _)| *k == "PATH").and_then(|(_, v)| v.map(|v| v.to_os_string())).or_else(|| std::env::var_os("PATH")).unwrap_or_default();
                 let mut paths = vec![bin];
                 paths.extend(std::env::split_paths(&path));
                 c.env("PATH", std::env::join_paths(paths)?);
@@ -304,6 +324,7 @@ fn run(args: &[String]) -> Result<()> {
                 other => bail!("unknown `lode model {other}`; use get, path, use, list or rm"),
             }
         }
+        "tools" | "tool" => tools_cmd(rest),
         "gradle" => {
             let home = Home::open()?;
             let db = Db::open(&home.db())?;
@@ -318,6 +339,7 @@ fn run(args: &[String]) -> Result<()> {
             for eco in eco::ALL {
                 db.forget_project(&dir.to_string_lossy(), eco)?;
             }
+            tools::forget(&db, &dir.to_string_lossy())?;
             Ok(())
         }
         "hook" => {
@@ -408,7 +430,7 @@ fn install_some(dir: &Path, o: &npm::InstallOpts, only: Option<&[&str]>) -> Resu
                 }
             }
             "cargo" => {
-                other::cargo_install(dir, o.quiet)?;
+                other::cargo_install(&home, dir, o.quiet)?;
                 if !o.quiet {
                     println!("cargo: fetched in {:.1}s", t0.elapsed().as_secs_f64());
                 }
@@ -693,6 +715,9 @@ fn status(all: bool) -> Result<()> {
     let (npk, _) = db.count_packages()?;
     let projects = db.projects()?;
     println!("store {}  ({} files, {} package versions)  at {}", human(bytes), files, npk, home.root.display());
+    if let Some(t) = tools::summary(&db) {
+        println!("{t}");
+    }
     let t = now();
     let cold_cut = t - pol.cold_days as i64 * 86400;
     let (mut hot, mut cold, mut ebbed, mut cold_bytes) = (0, 0, 0, 0u64);
@@ -840,7 +865,13 @@ fn gc(dry: bool) -> Result<()> {
         println!("{verb} {} from global caches", human(gbytes));
     }
 
-    // 5. Hugging Face models no active project declares.
+    // 5. Tool versions no project in use needs.
+    let (nt, tb) = tools::gc(&db, pol.cold_days, dry)?;
+    if nt > 0 {
+        println!("{verb} {} from {nt} unused tool version(s)", human(tb));
+    }
+
+    // 6. Hugging Face models no active project declares.
     let (nm, mb) = models::gc(&db, pol.cold_days, dry)?;
     if nm > 0 {
         println!("{verb} {} from {nm} idle model(s)", human(mb));
@@ -869,4 +900,28 @@ fn ref_counts(db: &Db, eco: &str, key: &str, cold_cut: i64) -> Result<(i64, i64)
         rusqlite::params![eco, key, cold_cut],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?)
+}
+
+fn tools_cmd(rest: &[String]) -> Result<()> {
+    let home = Home::open()?;
+    let db = Db::open(&home.db())?;
+    let sub = rest.first().map(|s| s.as_str()).unwrap_or("list");
+    let arg = rest.get(1).map(|s| s.as_str());
+    let here = std::env::current_dir()?;
+    let dir = match rest.get(2) {
+        Some(d) => abs(d)?,
+        None => project_root(&here).unwrap_or(here),
+    };
+    match sub {
+        "list" | "ls" => tools::list(&db),
+        "which" | "install" | "add" => {
+            let spec = arg.with_context(|| format!("usage: lode tools {sub} NAME[@VERSION] [DIR]"))?;
+            let (name, pin) = tools::parse_spec(spec);
+            let t = tools::resolve(&home, &dir, &name, pin, true)?;
+            println!("{} {} ({}, {})  {}", t.name, t.version, t.origin, t.why, t.exe.display());
+            Ok(())
+        }
+        "rm" | "remove" => tools::remove(&db, arg.context("usage: lode tools rm NAME[@VERSION]")?),
+        other => bail!("unknown `lode tools {other}`; use list, which, install or rm"),
+    }
 }

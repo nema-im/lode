@@ -152,7 +152,7 @@ fn this_cpu() -> &'static str {
 }
 /// The C library of the system lode runs on, not of the lode binary: the
 /// release binary is static musl and also runs on Debian (glibc) images.
-fn this_libc() -> &'static str {
+pub(crate) fn this_libc() -> &'static str {
     if cfg!(target_os = "linux") {
         let musl = std::fs::read_dir("/lib")
             .map(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().starts_with("ld-musl-")))
@@ -825,13 +825,16 @@ pub fn install(home: &Home, auth: &Auth, root: &Path, o: &InstallOpts) -> Result
             if !o.quiet {
                 eprintln!("  running install scripts: {}", names.join(", "));
             }
-            let st = std::process::Command::new(npm_cmd())
+            // npm and the scripts need node: the project's pinned one, provisioned if missing.
+            let node = crate::tools::get(home, root, "node")?;
+            let st = node
+                .sibling(npm_cmd())
                 .arg("rebuild")
                 .args(&names)
                 .current_dir(root)
                 .stdout(if o.quiet { std::process::Stdio::null() } else { std::process::Stdio::inherit() })
                 .status()
-                .context("running `npm rebuild` (is npm on PATH?)")?;
+                .context("running `npm rebuild`")?;
             if !st.success() {
                 bail!("`npm rebuild {}` failed", names.join(" "));
             }
