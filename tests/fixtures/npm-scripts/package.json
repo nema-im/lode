@@ -1,0 +1,8 @@
+{
+  "name": "lode-fixture-npm-scripts",
+  "private": true,
+  "dependencies": {
+    "lode-install-script-probe": "file:vendor/lode-install-script-probe-1.0.0.tgz",
+    "is-number": "7.0.0"
+  }
+}
