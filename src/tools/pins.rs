@@ -410,6 +410,9 @@ pub fn pin(root: &Path, tool: &str) -> Pin {
             .or_else(|| version_file(root, &[".go-version"]).and_then(|(f, v)| loose(f, &v)))
             .or_else(|| go_mod_pin(root)),
         "java" => java_pin(root),
+        "zig" => tv(&["zig"])
+            .and_then(|v| loose(".tool-versions zig".into(), &v))
+            .or_else(|| version_file(root, &[".zig-version"]).and_then(|(f, v)| loose(f, &v))),
         "dotnet" => tv(&["dotnet", "dotnet-core"]).and_then(|v| loose(".tool-versions dotnet".into(), &v)).or_else(|| dotnet_pin(root)),
         _ => None,
     };

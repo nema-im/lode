@@ -1,6 +1,6 @@
 [package]
 name = "lode-pm"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "One content-addressed store for npm, pip and cargo projects: dedupe, track last use, evict what is cold, restore on demand."
 license = "MIT"
@@ -27,6 +27,7 @@ libc = "0.2"
 toml = "0.8"
 serde_yaml = "0.9"
 semver = "1"
+xz2 = { version = "0.1", features = ["static"] }
 
 [profile.release]
 lto = "thin"

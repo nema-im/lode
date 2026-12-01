@@ -14,6 +14,7 @@
 //! | java     | api.adoptium.net (Eclipse Temurin)       | sha256 from the Adoptium API        |
 //! | dotnet   | builds.dotnet.microsoft.com              | sha512 from releases.json           |
 //! | rustup   | static.rust-lang.org/rustup              | `rustup-init.sha256`                |
+//! | zig      | ziglang.org/download                     | sha256 from ziglang.org's index.json |
 
 use super::pins::{parse_version, Req};
 use super::Platform;
@@ -34,6 +35,8 @@ pub enum Digest {
 pub enum Kind {
     /// gzip'd tar; strip this many leading path components.
     TarGz(usize),
+    /// xz'd tar (zig); strip this many leading path components.
+    TarXz(usize),
     /// A single file saved under this name.
     File(&'static str),
 }
@@ -231,8 +234,21 @@ pub fn versions(tool: &str, p: &Platform) -> Result<Vec<String>> {
             v
         }
         "go" => go_index()?.into_iter().map(|(v, _)| v).collect(),
+        "zig" => zig_index()?.into_iter().map(|(v, _)| v).collect(),
         _ => bail!("lode cannot list {tool} versions"),
     })
+}
+
+/// ziglang.org/download/index.json: releases (no `master`), newest first.
+fn zig_index() -> Result<Vec<(String, Value)>> {
+    let idx = get_json("https://ziglang.org/download/index.json")?;
+    Ok(idx
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(k, _)| k != "master")
+        .collect())
 }
 
 /// go.dev/dl: (version without "go", entry).
@@ -297,6 +313,18 @@ pub fn artifact(tool: &str, version: &str, p: &Platform) -> Result<Artifact> {
             let name = f.get("filename").and_then(|x| x.as_str()).unwrap_or_default();
             let h = f.get("sha256").and_then(|x| x.as_str()).unwrap_or_default();
             Artifact { version: v.into(), url: format!("https://go.dev/dl/{name}"), digest: Digest::Sha256(h.into()), kind: Kind::TarGz(1) }
+        }
+        "zig" => {
+            let os = if p.os == "macos" { "macos" } else { "linux" };
+            let key = format!("{}-{os}", p.arch);
+            let e = zig_index()?.into_iter().find(|(x, _)| x == v).map(|x| x.1).ok_or_else(|| anyhow!("zig {v} is not on ziglang.org/download"))?;
+            let f = e.get(&key).ok_or_else(|| anyhow!("zig {v} has no build for {key}"))?;
+            let url = f.get("tarball").and_then(|x| x.as_str()).unwrap_or_default();
+            let h = f.get("shasum").and_then(|x| x.as_str()).unwrap_or_default();
+            if url.is_empty() || h.is_empty() {
+                bail!("ziglang.org lists no download for zig {v} on {key}");
+            }
+            Artifact { version: v.into(), url: url.into(), digest: Digest::Sha256(h.into()), kind: Kind::TarXz(1) }
         }
         _ => bail!("lode cannot download {tool}"),
     })

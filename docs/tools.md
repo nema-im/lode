@@ -87,6 +87,7 @@ checked against the download.
 | java | api.adoptium.net (Eclipse Temurin JDK; Alpine builds on musl) | sha256 from the Adoptium API |
 | dotnet | builds.dotnet.microsoft.com (SDK) | sha512 from releases.json |
 | rust | static.rust-lang.org (`rustup-init`), then rustup installs the toolchain | `rustup-init.sha256`, then rustup's own checks |
+| zig | ziglang.org/download (`.tar.xz`), e.g. as C compiler/linker for Rust musl cross builds | sha256 from ziglang.org's index.json |
 
 Downloads go to a temp directory and are moved into place only after the
 check passed and the executable was found, so a store shared by parallel CI
@@ -161,3 +162,10 @@ pnpm and rustup + cargo.
   verifies the npm package, not that binary. lode's default is pnpm 10.
 - A mirror for tool downloads (`LODE_MIRROR` covers the npm registry only;
   `LODE_NPM_REGISTRY` changes where bun/pnpm/yarn come from).
+
+## zig
+
+Not tied to a lockfile: `lode tools install zig[@VERSION]` provisions it (pin:
+`.tool-versions` `zig`, or `.zig-version`; default 0.17.1), `lode tools which zig`
+prints its path. Typical use is a CI job that cross-compiles Rust to musl with zig
+as C compiler and linker, instead of `pip install ziglang`.

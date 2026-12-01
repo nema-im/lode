@@ -42,6 +42,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("go", "1.27.4"),
     ("java", "25"),
     ("rust", "stable"),
+    ("zig", "0.17.1"),
 ];
 
 pub fn default_version(tool: &str) -> Option<&'static str> {
@@ -61,6 +62,7 @@ pub const KNOWN: &[(&str, &str)] = &[
     ("java", "https://adoptium.net"),
     ("dotnet", "https://dot.net"),
     ("cargo", "https://rustup.rs"),
+    ("zig", "https://ziglang.org/download/"),
     ("pod", "`brew install cocoapods` or `gem install cocoapods`"),
 ];
 
@@ -241,7 +243,11 @@ fn system(tool: &str) -> Option<(PathBuf, String)> {
     } else {
         which(exe_name(tool))?
     };
-    let arg = if tool == "java" { "-version" } else { "--version" };
+    let arg = match tool {
+        "java" => "-version",
+        "zig" => "version",
+        _ => "--version",
+    };
     let out = Command::new(&exe).arg(arg).stdin(std::process::Stdio::null()).output().ok()?;
     if !out.status.success() {
         return None; // e.g. macOS' /usr/bin/java stub without a JDK
@@ -400,7 +406,7 @@ pub fn resolve(home: &Home, root: &Path, tool: &str, pin: Option<Pin>, can_fetch
             let php = resolve(home, root, "php", None, can_fetch)?;
             t.with_needs(&php)
         }
-        "node" | "bun" | "uv" | "php" | "go" | "java" | "dotnet" => {
+        "node" | "bun" | "uv" | "php" | "go" | "java" | "dotnet" | "zig" => {
             let def = default_version(tool).unwrap_or("");
             generic(home, root, tool, &pin, def, can_fetch)?
         }
@@ -536,7 +542,7 @@ fn layout(tool: &str, dir: &Path) -> (PathBuf, Vec<PathBuf>, Vec<(String, OsStri
             }
             (bin.join(tool), vec![bin], env)
         }
-        "uv" | "php" => (dir.join(tool), vec![dir.to_path_buf()], vec![]),
+        "uv" | "php" | "zig" => (dir.join(tool), vec![dir.to_path_buf()], vec![]),
         "dotnet" => {
             let mut env: Vec<(String, OsString)> = vec![("DOTNET_ROOT".into(), dir.into()), ("DOTNET_MULTILEVEL_LOOKUP".into(), "0".into())];
             // Slim container images have no ICU, without which .NET aborts at start.
@@ -734,7 +740,16 @@ fn safe_join(base: &Path, rel: &Path, strip: usize) -> Option<PathBuf> {
 
 fn untar_gz(file: &Path, dst: &Path, strip: usize) -> Result<()> {
     let f = std::fs::File::open(file)?;
-    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(std::io::BufReader::new(f)));
+    untar(flate2::read::GzDecoder::new(std::io::BufReader::new(f)), dst, strip)
+}
+
+fn untar_xz(file: &Path, dst: &Path, strip: usize) -> Result<()> {
+    let f = std::fs::File::open(file)?;
+    untar(xz2::read::XzDecoder::new(std::io::BufReader::new(f)), dst, strip)
+}
+
+fn untar<R: std::io::Read>(r: R, dst: &Path, strip: usize) -> Result<()> {
+    let mut ar = tar::Archive::new(r);
     let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
     for e in ar.entries()? {
         let mut e = e?;
@@ -846,6 +861,7 @@ fn provision(home: &Home, tool: &str, a: &Artifact, p: &Platform, pin: &Pin) -> 
         };
         match a.kind {
             Kind::TarGz(strip) => untar_gz(&file, &tmp, strip).with_context(|| format!("unpacking {}", a.url))?,
+            Kind::TarXz(strip) => untar_xz(&file, &tmp, strip).with_context(|| format!("unpacking {}", a.url))?,
             Kind::File(name) => {
                 std::fs::copy(&file, tmp.join(name))?;
                 chmod_x(&tmp.join(name))?;
